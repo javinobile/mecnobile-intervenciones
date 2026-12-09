@@ -9,6 +9,8 @@ export interface RecentInterventionItem {
     otNumber: number;
     description: string;
     dateOfIntervention: Date | string;
+    /** Entrega estimada (opcional) */
+    estimatedReadyAt?: Date | string | null;
     cost: number;
     car: { licensePlate: string };
     performedBy: { name: string | null };
@@ -22,7 +24,31 @@ function formatDate(date: Date | string) {
     return new Date(date).toLocaleDateString('es-AR');
 }
 
-export default function RecentInterventionsList({ interventions }: { interventions: RecentInterventionItem[] }) {
+/** "Entrega hoy 17:00" / "Entrega vie 12/12 10:00"; en rojo si ya pasó. */
+function deliveryLabel(value: Date | string): { text: string; late: boolean } {
+    const d = new Date(value);
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const hora = d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+    const sameDay = d.toDateString() === now.toDateString();
+    const day = sameDay
+        ? 'hoy'
+        : `${d.toLocaleDateString('es-AR', { weekday: 'short' }).replace(/\./g, '')} ${pad(d.getDate())}/${pad(d.getMonth() + 1)}`;
+    return { text: `Entrega ${day} ${hora}`, late: d.getTime() < now.getTime() };
+}
+
+export default function RecentInterventionsList({
+    interventions,
+    title = 'Trabajos en curso',
+    viewAllHref,
+    totalCount,
+}: {
+    interventions: RecentInterventionItem[];
+    title?: string;
+    /** Link "Ver todas" cuando hay más OT de las que se muestran */
+    viewAllHref?: string;
+    totalCount?: number;
+}) {
     const [showAmounts, setShowAmounts] = useState(false);
 
     if (interventions.length === 0) {
@@ -36,7 +62,16 @@ export default function RecentInterventionsList({ interventions }: { interventio
     return (
         <div>
             <div className="flex items-center justify-between mb-3 border-b border-gray-100 pb-2">
-                <h2 className="text-base font-semibold text-gray-800">Trabajos en curso</h2>
+                <h2 className="text-base font-semibold text-gray-800">{title}</h2>
+                <div className="flex items-center gap-1">
+                {viewAllHref && (
+                    <Link
+                        href={viewAllHref}
+                        className="inline-flex items-center px-2 min-h-11 text-xs font-medium text-blue-700 hover:underline"
+                    >
+                        Ver todas{totalCount ? ` (${totalCount})` : ''}
+                    </Link>
+                )}
                 <button
                     type="button"
                     onClick={() => setShowAmounts((prev) => !prev)}
@@ -48,6 +83,7 @@ export default function RecentInterventionsList({ interventions }: { interventio
                     {showAmounts ? <Eye className="w-4 h-4" /> : <EyeOff className="w-4 h-4" />}
                     <span className="hidden sm:inline">{showAmounts ? 'Ocultar importes' : 'Mostrar importes'}</span>
                 </button>
+                </div>
             </div>
 
             <div className="space-y-2">
@@ -61,6 +97,18 @@ export default function RecentInterventionsList({ interventions }: { interventio
                                     <p className="text-xs text-gray-500">
                                         Vehículo: <span className="font-medium">{ot.car.licensePlate}</span> | Mecánico: {ot.performedBy.name || 'N/A'}
                                     </p>
+                                    {ot.estimatedReadyAt && (() => {
+                                        const { text, late } = deliveryLabel(ot.estimatedReadyAt);
+                                        return (
+                                            <span
+                                                className={`inline-block mt-0.5 text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                                                    late ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'
+                                                }`}
+                                            >
+                                                {text}
+                                            </span>
+                                        );
+                                    })()}
                                 </div>
                             </div>
                             <div className="text-right shrink-0 pl-3">

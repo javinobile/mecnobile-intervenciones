@@ -106,9 +106,17 @@ function statusTextClass(status: AppointmentListItem['status']) {
     }
 }
 
-export default function TurnosCalendar() {
-    const [cursor, setCursor] = useState(() => startOfMonth(new Date()));
-    const [selected, setSelected] = useState(() => new Date());
+/** `YYYY-MM-DD` (p.ej. desde `?fecha=` del dashboard) → fecha local; null si no es válida. */
+function parseIsoDay(value?: string): Date | null {
+    const match = value?.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (!match) return null;
+    const d = new Date(parseInt(match[1], 10), parseInt(match[2], 10) - 1, parseInt(match[3], 10));
+    return Number.isNaN(d.getTime()) ? null : d;
+}
+
+export default function TurnosCalendar({ initialDate }: { initialDate?: string } = {}) {
+    const [cursor, setCursor] = useState(() => startOfMonth(parseIsoDay(initialDate) ?? new Date()));
+    const [selected, setSelected] = useState(() => parseIsoDay(initialDate) ?? new Date());
     const [appointments, setAppointments] = useState<AppointmentListItem[]>([]);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);

@@ -4,7 +4,12 @@ import { CalendarDays } from 'lucide-react';
 import { authOptions } from '@/auth';
 import TurnosCalendar from '@/components/turnos/TurnosCalendar';
 
-export default async function TurnosPage() {
+export default async function TurnosPage({
+    searchParams,
+}: {
+    searchParams: Promise<{ fecha?: string }>;
+}) {
+    const { fecha } = await searchParams;
     const session = await getServerSession(authOptions);
     const role = session?.user?.role;
 
@@ -22,7 +27,8 @@ export default async function TurnosPage() {
                 Agenda del taller: día y hora de llegada. Confirmá cada cita para avisar al cliente por WhatsApp,
                 o proponé otros horarios si no podés recibir el auto.
             </p>
-            <TurnosCalendar />
+            {/* key: al navegar a otra ?fecha= el calendario se reinicia en ese día */}
+            <TurnosCalendar key={fecha ?? 'hoy'} initialDate={fecha} />
         </>
     );
 }
