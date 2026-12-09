@@ -197,6 +197,15 @@ export async function sendChoice(
 }
 
 /**
+ * Meta rechaza (error 132018) parámetros de plantilla con saltos de línea, tabs
+ * o más de 4 espacios seguidos.
+ */
+function sanitizeTemplateParam(text: string): string {
+    const clean = text.replace(/[\r\n\t]+/g, ' · ').replace(/ {2,}/g, ' ').trim();
+    return clean || '-';
+}
+
+/**
  * Envía una plantilla aprobada. Si `buttonPayloads` está presente, adjunta
  * componentes Quick Reply (títulos fijos en Meta; el payload vuelve en el webhook).
  */
@@ -213,7 +222,7 @@ export async function sendTemplateMessage(
     if (bodyParams.length) {
         components.push({
             type: 'body',
-            parameters: bodyParams.map((text) => ({ type: 'text', text })),
+            parameters: bodyParams.map((text) => ({ type: 'text', text: sanitizeTemplateParam(text) })),
         });
     }
 
@@ -228,30 +237,45 @@ export async function sendTemplateMessage(
         }
     }
 
-    return graphPost(`${phoneNumberId}/messages`, {
-        messaging_product: 'whatsapp',
-        to: formatMetaRecipientWaId(toWaId),
-        type: 'template',
-        template: {
-            name: templateName,
-            language: { code: languageCode },
-            components,
-        },
-    });
+    const send = (code: string) =>
+        graphPost(`${phoneNumberId}/messages`, {
+            messaging_product: 'whatsapp',
+            to: formatMetaRecipientWaId(toWaId),
+            type: 'template',
+            template: { name: templateName, language: { code }, components },
+        });
+
+    // Cada plantilla queda aprobada en un idioma (hoy las de turnos en `en`, las de historial
+    // en `es_AR`). Si no existe en el configurado (#132001), se prueba con los otros.
+    let result = await send(languageCode);
+    for (const code of TEMPLATE_LANGUAGE_FALLBACKS) {
+        if (result.ok || !result.error.includes('132001') || code === languageCode) continue;
+        result = await send(code);
+    }
+    return result;
 }
 
-/** Plantilla `turno_alternativas`: body + 3 Quick Reply con payload `turno_slot_N`. */
+const TEMPLATE_LANGUAGE_FALLBACKS = ['es_AR', 'es', 'en'];
+
+/**
+ * Plantilla `turno_alternativas`: {{1}} nombre · {{2}} {{3}} {{4}} un horario por opción
+ * (fecha completa) + 3 Quick Reply con payload `turno_slot_N`. Con 2 horarios la tercera
+ * opción dice "Sin tercera opción" (si la tocan, el bot responde que no está disponible).
+ */
 export async function sendAlternativesTemplate(
     toWaId: string,
     clientName: string,
-    optionsBlock: string
+    slots: Date[]
 ): Promise<SendResult> {
     const { templateAlternativas, templateLanguage } = getWhatsAppConfig();
+    const options = [0, 1, 2].map((i) =>
+        slots[i] ? formatDateTimeEsAr(slots[i]).full : 'Sin tercera opción'
+    );
     return sendTemplateMessage(
         toWaId,
         templateAlternativas,
         templateLanguage,
-        [clientName, optionsBlock],
+        [clientName, ...options],
         [0, 1, 2].map((i) => `${SLOT_BUTTON_PREFIX}${i}`)
     );
 }
@@ -417,7 +441,7 @@ export async function notifyAppointmentAlternatives(opts: {
         : null;
     if (buttonsResult?.ok) return buttonsResult;
 
-    const templateResult = await sendAlternativesTemplate(opts.toWaId, opts.clientName, optionsBlock);
+    const templateResult = await sendAlternativesTemplate(opts.toWaId, opts.clientName, opts.slots);
     if (templateResult.ok) return templateResult;
 
     // Fuera de la ventana el texto libre no se entregaría (Meta responde 200 pero lo descarta).

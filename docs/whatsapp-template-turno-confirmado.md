@@ -38,44 +38,43 @@ Parámetros enviados por el sistema:
 ## Alternativas: `turno_alternativas`
 
 Fuera de la ventana de 24 h Meta no permite títulos de botón dinámicos (fechas/horas).
-La plantilla usa **3 botones Quick Reply fijos** (`Opcion 1` / `Opcion 2` / `Opcion 3`);
-las fechas reales van en el body (`{{2}}`). Al enviar, el sistema pone payload dinámico
+La plantilla usa **3 botones Quick Reply fijos** (`Opción 1` / `Opción 2` / `Opción 3`);
+las fechas reales van en el body (`{{2}}` a `{{4}}`). Al enviar, el sistema pone payload dinámico
 `turno_slot_0` … `turno_slot_2` (el webhook lo recibe igual que un botón interactivo).
 
 1. Crear plantilla con categoría **Utility**.
 2. Nombre: `turno_alternativas`.
 3. Idioma: `Spanish (ARG)` / `es_AR`.
-4. Body:
+4. Header (texto fijo): `No podemos recibir tu automóvil en el turno solicitado.`
+5. Body (la plantilla aprobada hoy está en idioma `en`):
 
 ```text
-Hola {{1}}, no podemos recibir tu auto en el horario solicitado.
-Opciones disponibles:
-{{2}}
-Elegí una opción con los botones (o respondé 1, 2 o 3).
+Hola {{1}}, no podemos en el horario pedido.
+
+1) *{{2}}*
+
+2) *{{3}}*
+
+3) *{{4}}*
+
+Elegí una opción con los botones.
 ```
 
-5. Buttons → Quick Reply (exactamente 3, texto **sin variables**):
-   - `Opcion 1`
-   - `Opcion 2`
-   - `Opcion 3`
-6. Ejemplos de variables para la revisión:
-   - `{{1}}`: `Juan Pérez`
-   - `{{2}}`:
-
-```text
-1) lunes 10 de agosto de 2026 a las 09:00
-2) lunes 10 de agosto de 2026 a las 11:00
-3) martes 11 de agosto de 2026 a las 10:30
-```
+6. Buttons → Respuesta rápida → **Personalizado** (exactamente 3, texto **sin variables**):
+   - `Opción 1`
+   - `Opción 2`
+   - `Opción 3`
 
 Parámetros enviados por el sistema:
 
 - Body `{{1}}`: nombre del cliente
-- Body `{{2}}`: bloque numerado (2 o 3 líneas)
+- Body `{{2}}` `{{3}}` `{{4}}`: un horario por opción, fecha completa (`miércoles, 16 de diciembre de 2026 a las 09:00`).
+  Con 2 horarios, `{{4}}` es `Sin tercera opción`.
 - Payload botón índice 0/1/2: `turno_slot_0` / `turno_slot_1` / `turno_slot_2`
 
-Si el mecánico propone solo 2 horarios, el body lista 2; tocar `Opcion 3` responde que
-esa opción no está disponible.
+> Meta rechaza parámetros con saltos de línea (error 132018); todos los parámetros de plantilla se limpian antes de enviar.
+
+Si el mecánico propone solo 2 horarios, tocar `Opción 3` responde que esa opción no está disponible.
 
 ### Botones dentro de la ventana de 24 h
 
@@ -156,6 +155,10 @@ WORKSHOP_CONTACT_PHONE=3482220236
 ```
 
 5. Recrear el contenedor para cargar el entorno actualizado.
+
+**Idioma**: cada plantilla se aprueba en un idioma (hoy `turno_*` en `en` y `historial_*` en `es_AR`).
+El sistema usa `WHATSAPP_TEMPLATE_LANGUAGE` y, si Meta responde que la plantilla no existe en ese idioma
+(error 132001), reintenta con `es_AR`, `es` y `en`.
 
 ## Plantillas de respaldo de historial
 
