@@ -29,10 +29,25 @@ function displayStatusOf(status: QuoteStatus, validUntil: Date, today: Date): Qu
     return EXPIRABLE_STATUSES.includes(status) && validUntil < today ? 'VENCIDO' : status;
 }
 
-/** Filtro por estado *mostrado*: BORRADOR/ENVIADO excluyen los vencidos; VENCIDO es el calculado. */
-function statusWhere(estado: string, today: Date): Prisma.QuoteWhereInput {
+/** Vencidos: BORRADOR/ENVIADO sin respuesta cuya validez terminó (el último día todavía es vigente). */
+function expiredWhere(today: Date): Prisma.QuoteWhereInput {
+    return { status: { in: [...EXPIRABLE_STATUSES] }, validUntil: { lt: today } };
+}
+
+/**
+ * Filtro por estado *mostrado*: BORRADOR/ENVIADO excluyen los vencidos; VENCIDO es el histórico.
+ * Sin estado se listan solo los vigentes (los vencidos pasan al histórico), salvo que haya
+ * búsqueda: buscar por Nº/cliente/dominio encuentra también los vencidos. `TODOS` no filtra.
+ */
+function statusWhere(estado: string, today: Date, hasQuery: boolean): Prisma.QuoteWhereInput {
     if (estado === 'VENCIDO') {
-        return { status: { in: [...EXPIRABLE_STATUSES] }, validUntil: { lt: today } };
+        return expiredWhere(today);
+    }
+    if (estado === 'TODOS' || (!estado && hasQuery)) {
+        return {};
+    }
+    if (!estado) {
+        return { NOT: expiredWhere(today) };
     }
     if ((QUOTE_STATUSES as readonly string[]).includes(estado)) {
         const status = estado as QuoteStatus;
@@ -90,6 +105,13 @@ export interface QuotesPageResult {
     currentPage: number;
 }
 
+/** Cantidad de presupuestos en el histórico de vencidos (link del listado). */
+export async function countExpiredQuotes(): Promise<number> {
+    const session = await requireStaff();
+    if (!session) return 0;
+    return prisma.quote.count({ where: expiredWhere(todayStart()) });
+}
+
 export async function getQuotesPage(params: {
     page?: number;
     query?: string;
@@ -105,7 +127,10 @@ export async function getQuotesPage(params: {
     const today = todayStart();
 
     const where: Prisma.QuoteWhereInput = {
-        AND: [statusWhere(params.status ?? '', today), searchWhere(params.query ?? '')],
+        AND: [
+            statusWhere(params.status ?? '', today, Boolean(params.query?.trim())),
+            searchWhere(params.query ?? ''),
+        ],
     };
 
     try {

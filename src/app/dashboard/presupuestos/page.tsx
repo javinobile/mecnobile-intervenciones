@@ -1,9 +1,9 @@
 import Link from 'next/link';
 import { getServerSession } from 'next-auth';
 import { redirect } from 'next/navigation';
-import { Calculator, PlusCircle } from 'lucide-react';
+import { Archive, Calculator, PlusCircle } from 'lucide-react';
 import { authOptions } from '@/auth';
-import { getQuotesPage } from '@/actions/quote.actions';
+import { countExpiredQuotes, getQuotesPage } from '@/actions/quote.actions';
 import SearchForm from '@/components/clients/SearchForm';
 import PaginationLink from '@/components/clients/PaginationLink';
 import QuotesTable from '@/components/quotes/QuotesTable';
@@ -30,11 +30,11 @@ export default async function PresupuestosPage({ searchParams }: PresupuestosPag
     const estado = resolved.estado || '';
     const requestedPage = parseInt(resolved.page || '1');
 
-    const { quotes, totalCount, totalPages, currentPage } = await getQuotesPage({
-        page: requestedPage,
-        query,
-        status: estado,
-    });
+    const [{ quotes, totalCount, totalPages, currentPage }, expiredCount] = await Promise.all([
+        getQuotesPage({ page: requestedPage, query, status: estado }),
+        countExpiredQuotes(),
+    ]);
+    const viewingHistory = estado === 'VENCIDO';
 
     const pageHref = (page: number) => {
         const params = new URLSearchParams();
@@ -53,7 +53,9 @@ export default async function PresupuestosPage({ searchParams }: PresupuestosPag
                 Presupuestos
             </h1>
             <p className="text-sm text-gray-500 mb-4">
-                Presupuestos de mano de obra, repuestos y trabajos de terceros para clientes que consultan.
+                {viewingHistory
+                    ? 'Histórico: presupuestos que vencieron sin respuesta del cliente.'
+                    : 'Presupuestos de mano de obra, repuestos y trabajos de terceros para clientes que consultan.'}
             </p>
 
             <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center mb-4 gap-3">
@@ -76,9 +78,11 @@ export default async function PresupuestosPage({ searchParams }: PresupuestosPag
 
                 {quotes.length === 0 && (
                     <div className="text-center py-8 text-sm text-gray-500">
-                        {hasFilters
-                            ? 'No se encontraron presupuestos que coincidan con la búsqueda.'
-                            : 'Todavía no hay presupuestos.'}
+                        {viewingHistory
+                            ? 'No hay presupuestos vencidos.'
+                            : hasFilters
+                              ? 'No se encontraron presupuestos que coincidan con la búsqueda.'
+                              : 'No hay presupuestos vigentes.'}
                     </div>
                 )}
 
@@ -106,6 +110,24 @@ export default async function PresupuestosPage({ searchParams }: PresupuestosPag
                             />
                         </div>
                     </div>
+                )}
+            </div>
+
+            <div className="mt-3 text-center">
+                {viewingHistory ? (
+                    <Link href="/dashboard/presupuestos" className="text-sm text-blue-700 hover:underline">
+                        Volver a los presupuestos vigentes
+                    </Link>
+                ) : (
+                    expiredCount > 0 && (
+                        <Link
+                            href="/dashboard/presupuestos?estado=VENCIDO"
+                            className="inline-flex items-center gap-1.5 text-sm text-gray-600 hover:text-blue-700 hover:underline min-h-11"
+                        >
+                            <Archive className="w-4 h-4" />
+                            Histórico de vencidos ({expiredCount})
+                        </Link>
+                    )
                 )}
             </div>
         </>

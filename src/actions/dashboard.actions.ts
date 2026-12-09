@@ -203,7 +203,8 @@ export async function getDashboardOverview(): Promise<DashboardOverview | null> 
             where: { status: 'ABIERTA', cancelRequestedAt: { not: null }, ...own },
         }),
         isAdmin ? prisma.carHistoryRequest.count({ where: { status: 'PENDIENTE' } }) : Promise.resolve(0),
-        prisma.quote.count({ where: { status: 'ENVIADO' } }),
+        // Solo los vigentes: vencen al terminar el día de validez y pasan al histórico.
+        prisma.quote.count({ where: { status: 'ENVIADO', validUntil: { gte: todayStart } } }),
         isAdmin ? prisma.car.count() : Promise.resolve(0),
         isAdmin ? prisma.client.count() : Promise.resolve(0),
     ]);
