@@ -150,6 +150,7 @@ export function formatDateTimeEsAr(date: Date): { fecha: string; hora: string; f
     });
     const hora = date.toLocaleTimeString('es-AR', {
         hour: '2-digit',
+        hourCycle: 'h23',
         minute: '2-digit',
     });
     return { fecha, hora, full: `${fecha} a las ${hora}` };

@@ -103,7 +103,14 @@ export default function HistoryRequestsTable({
                             return (
                                 <tr key={r.id} className="border-t border-gray-100">
                                     <td className="px-4 py-3 whitespace-nowrap text-gray-600">
-                                        {new Date(r.createdAt).toLocaleString('es-AR')}
+                                        {new Date(r.createdAt).toLocaleString('es-AR', {
+                                            day: '2-digit',
+                                            month: '2-digit',
+                                            year: 'numeric',
+                                            hour: '2-digit',
+                                            minute: '2-digit',
+                                            hourCycle: 'h23',
+                                        })}
                                     </td>
                                     <td className="px-4 py-3">
                                         <Link

@@ -1,11 +1,64 @@
 import { createHmac, timingSafeEqual } from 'crypto';
 import { getWhatsAppConfig, isWhatsAppConfigured } from './config';
-import { formatDateTimeEsAr, formatMetaRecipientWaId, formatSlotButtonLabel } from './phone';
+import prisma from '../../../lib/prisma';
+import {
+    formatDateTimeEsAr,
+    formatMetaRecipientWaId,
+    formatSlotButtonLabel,
+    normalizeWaId,
+} from './phone';
 
 /** Prefijo de los IDs de botón con las alternativas de turno (`turno_slot_0`…). */
 export const SLOT_BUTTON_PREFIX = 'turno_slot_';
 
 export type SendResult = { ok: true } | { ok: false; error: string };
+
+/**
+ * Margen de la ventana de servicio. Meta da 24 h desde el último mensaje del cliente;
+ * usamos 23 h para no quedar al borde (el mensaje podría llegar con la ventana ya cerrada).
+ */
+const SERVICE_WINDOW_MS = 23 * 60 * 60 * 1000;
+
+/** Variantes 54… / 549… del mismo celular argentino para buscar la conversación. */
+function waIdVariants(waId: string): string[] {
+    const normalized = normalizeWaId(waId) || waId.replace(/\D/g, '');
+    const variants = new Set<string>([waId, normalized, formatMetaRecipientWaId(normalized)]);
+    if (/^54\d{10}$/.test(normalized)) variants.add(`549${normalized.slice(2)}`);
+    return Array.from(variants).filter(Boolean);
+}
+
+/**
+ * ¿Está abierta la ventana de 24 h para mandar texto libre / interactivos?
+ *
+ * Fuera de la ventana Meta igual responde HTTP 200 al envío y recién después informa
+ * el fallo por webhook (status `failed`, error 131047), así que no alcanza con mirar
+ * la respuesta: hay que decidir antes, según el último mensaje recibido del cliente.
+ */
+export async function isWithinServiceWindow(waId: string): Promise<boolean> {
+    try {
+        const conv = await prisma.whatsAppConversation.findFirst({
+            where: { waId: { in: waIdVariants(waId) }, lastInboundAt: { not: null } },
+            orderBy: { lastInboundAt: 'desc' },
+            select: { lastInboundAt: true },
+        });
+        return Boolean(
+            conv?.lastInboundAt && Date.now() - conv.lastInboundAt.getTime() < SERVICE_WINDOW_MS
+        );
+    } catch (error) {
+        // Ante la duda, plantilla: se entrega siempre (dentro o fuera de la ventana).
+        console.error('No se pudo verificar la ventana de 24 h de WhatsApp:', error);
+        return false;
+    }
+}
+
+/** Registra un mensaje entrante del cliente (abre/renueva la ventana de 24 h). */
+export async function recordInboundMessage(waId: string): Promise<void> {
+    await prisma.whatsAppConversation.upsert({
+        where: { waId },
+        create: { waId, step: 'IDLE', lastInboundAt: new Date() },
+        update: { lastInboundAt: new Date() },
+    });
+}
 
 async function graphPost(path: string, body: Record<string, unknown>): Promise<SendResult> {
     if (!isWhatsAppConfigured()) {
@@ -205,9 +258,9 @@ export async function sendAlternativesTemplate(
 
 /**
  * Confirma el turno al cliente.
- * 1) Texto libre generado por el sistema (válido dentro de la ventana de 24 h).
- * 2) Si falla (ventana cerrada), plantilla Utility `turno_confirmado`:
- *    {{1}} nombre · {{2}} fecha · {{3}} hora
+ * - Ventana de 24 h abierta: texto libre generado por el sistema.
+ * - Ventana cerrada (o si el texto falla): plantilla Utility `turno_confirmado`:
+ *   {{1}} nombre · {{2}} fecha · {{3}} hora
  */
 export async function notifyAppointmentConfirmed(opts: {
     toWaId: string;
@@ -224,14 +277,73 @@ export async function notifyAppointmentConfirmed(opts: {
         `(${full})\n` +
         `Te esperamos en el taller. Si no podés asistir, avisanos por este medio.`;
 
-    const textResult = await sendTextMessage(opts.toWaId, text);
-    if (textResult.ok) return textResult;
+    if (await isWithinServiceWindow(opts.toWaId)) {
+        const textResult = await sendTextMessage(opts.toWaId, text);
+        if (textResult.ok) return textResult;
+    }
 
     return sendTemplateMessage(opts.toWaId, templateConfirmado, templateLanguage, [
         opts.clientName,
         fecha,
         hora,
     ]);
+}
+
+/** Prefijo de los botones del recordatorio: `remind:ok|move|cancel:<appointmentId>`. */
+export const REMINDER_BUTTON_PREFIX = 'remind:';
+
+export type ReminderAction = 'ok' | 'move' | 'cancel';
+
+/** Botones del recordatorio, en el mismo orden que los Quick Reply de la plantilla. */
+const REMINDER_BUTTONS: Array<{ action: ReminderAction; title: string }> = [
+    { action: 'ok', title: 'Confirmo asistencia' },
+    { action: 'move', title: 'Cambiar horario' },
+    { action: 'cancel', title: 'Cancelar turno' },
+];
+
+export function parseReminderButton(
+    buttonId: string
+): { action: ReminderAction; appointmentId: string } | null {
+    const match = buttonId.match(/^remind:(ok|move|cancel):(.+)$/);
+    return match ? { action: match[1] as ReminderAction, appointmentId: match[2] } : null;
+}
+
+/**
+ * Recordatorio del turno (~24 h antes), con botones *Confirmo asistencia* /
+ * *Cambiar horario* / *Cancelar turno* (payload `remind:<acción>:<id>`).
+ * Casi siempre sale fuera de la ventana de 24 h, así que normalmente va por la
+ * plantilla Utility `turno_recordatorio` ({{1}} nombre · {{2}} fecha · {{3}} hora,
+ * 3 Quick Reply fijos). Si el cliente escribió hace poco, botones interactivos.
+ */
+export async function notifyAppointmentReminder(opts: {
+    toWaId: string;
+    appointmentId: string;
+    clientName: string;
+    startsAt: Date;
+}): Promise<SendResult> {
+    const { templateRecordatorio, templateLanguage } = getWhatsAppConfig();
+    const { fecha, hora } = formatDateTimeEsAr(opts.startsAt);
+    const ids = REMINDER_BUTTONS.map((b) => `${REMINDER_BUTTON_PREFIX}${b.action}:${opts.appointmentId}`);
+
+    if (await isWithinServiceWindow(opts.toWaId)) {
+        const result = await sendInteractiveButtons(
+            opts.toWaId,
+            `Hola ${opts.clientName}, te recordamos tu turno en Nóbile.\n` +
+                `Fecha: *${fecha}*\n` +
+                `Hora: *${hora}*\n` +
+                `Si no podés asistir, respondé cancelar o avisanos por este medio.`,
+            REMINDER_BUTTONS.map((b, i) => ({ id: ids[i], title: b.title }))
+        );
+        if (result.ok) return result;
+    }
+
+    return sendTemplateMessage(
+        opts.toWaId,
+        templateRecordatorio,
+        templateLanguage,
+        [opts.clientName, fecha, hora],
+        ids
+    );
 }
 
 /**
@@ -256,8 +368,10 @@ export async function notifyHistoryDecision(opts: {
           (opts.reason ? ` (${opts.reason})` : '') +
           `.\nSi necesitás ayuda, escribinos.`;
 
-    const textResult = await sendTextMessage(opts.toWaId, text);
-    if (textResult.ok) return textResult;
+    if (await isWithinServiceWindow(opts.toWaId)) {
+        const textResult = await sendTextMessage(opts.toWaId, text);
+        if (textResult.ok) return textResult;
+    }
 
     return opts.approved
         ? sendTemplateMessage(opts.toWaId, templateHistorialAprobado, templateLanguage, [
@@ -271,10 +385,10 @@ export async function notifyHistoryDecision(opts: {
 }
 
 /**
- * Envía las alternativas del taller. Preferimos botones interactivos (ventana 24 h)
- * con el horario en el título. Si fallan (ventana cerrada), usa la plantilla
+ * Envía las alternativas del taller. Con la ventana de 24 h abierta, botones interactivos
+ * con el horario en el título. Con la ventana cerrada (o si fallan), la plantilla
  * `turno_alternativas` con botones fijos Opcion 1/2/3 y payload `turno_slot_N`.
- * Último recurso: texto numerado.
+ * Último recurso (solo dentro de la ventana): texto numerado.
  */
 export async function notifyAppointmentAlternatives(opts: {
     toWaId: string;
@@ -287,7 +401,10 @@ export async function notifyAppointmentAlternatives(opts: {
     });
     const optionsBlock = lines.join('\n');
 
-    const buttonsResult = await sendInteractiveButtons(
+    const windowOpen = await isWithinServiceWindow(opts.toWaId);
+
+    const buttonsResult = windowOpen
+        ? await sendInteractiveButtons(
         opts.toWaId,
         `Hola ${opts.clientName}, no podemos recibir tu auto en el horario que pediste.\n\n` +
             `Estos son los horarios disponibles:\n${optionsBlock}\n\n` +
@@ -296,11 +413,15 @@ export async function notifyAppointmentAlternatives(opts: {
             id: `${SLOT_BUTTON_PREFIX}${i}`,
             title: formatSlotButtonLabel(slot),
         }))
-    );
-    if (buttonsResult.ok) return buttonsResult;
+    )
+        : null;
+    if (buttonsResult?.ok) return buttonsResult;
 
     const templateResult = await sendAlternativesTemplate(opts.toWaId, opts.clientName, optionsBlock);
     if (templateResult.ok) return templateResult;
+
+    // Fuera de la ventana el texto libre no se entregaría (Meta responde 200 pero lo descarta).
+    if (!windowOpen) return templateResult;
 
     return sendTextMessage(
         opts.toWaId,

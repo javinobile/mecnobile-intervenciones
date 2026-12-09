@@ -275,6 +275,10 @@ model Appointment {
   /// Cuándo y quién canceló ("CLIENTE_WHATSAPP" o id de usuario del staff)
   canceledAt   DateTime?
   canceledBy   String?
+  /// Recordatorio por WhatsApp enviado (~24 h antes). Se limpia si el turno cambia de horario.
+  reminderSentAt DateTime?
+  /// El cliente confirmó asistencia (o reprogramó) desde los botones del recordatorio
+  attendanceConfirmedAt DateTime?
   /// OT abierta a partir de este turno (solo turnos CONFIRMADO)
   interventionId String?       @unique
   intervention   Intervention? @relation(fields: [interventionId], references: [id], onDelete: SetNull)
@@ -308,6 +312,8 @@ model WhatsAppConversation {
   draftExtra    String?
   /// "No entendí" seguidos en el paso actual
   unknownCount  Int       @default(0)
+  /// Último mensaje recibido del cliente: abre la ventana de 24 h de Meta para texto libre
+  lastInboundAt DateTime?
   createdAt     DateTime  @default(now())
   updatedAt     DateTime  @updatedAt
 }

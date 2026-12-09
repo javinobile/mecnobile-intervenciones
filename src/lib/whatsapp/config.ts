@@ -20,12 +20,25 @@ export function getWhatsAppConfig() {
         appId: process.env.META_APP_ID || '',
         templateConfirmado: process.env.WHATSAPP_TEMPLATE_TURNO_CONFIRMADO || 'turno_confirmado',
         templateAlternativas: process.env.WHATSAPP_TEMPLATE_TURNO_ALTERNATIVAS || 'turno_alternativas',
+        templateRecordatorio: process.env.WHATSAPP_TEMPLATE_TURNO_RECORDATORIO || 'turno_recordatorio',
         templateHistorialAprobado:
             process.env.WHATSAPP_TEMPLATE_HISTORIAL_APROBADO || 'historial_aprobado',
         templateHistorialRechazado:
             process.env.WHATSAPP_TEMPLATE_HISTORIAL_RECHAZADO || 'historial_rechazado',
         templateLanguage: process.env.WHATSAPP_TEMPLATE_LANGUAGE || 'es_AR',
     };
+}
+
+/**
+ * Recordatorios automáticos de turnos. Activos por defecto en producción;
+ * en desarrollo solo con `WHATSAPP_REMINDERS_ENABLED=true` (para no escribirle a
+ * clientes reales desde una copia local de la base).
+ */
+export function areAppointmentRemindersEnabled(): boolean {
+    const flag = process.env.WHATSAPP_REMINDERS_ENABLED?.trim().toLowerCase();
+    if (flag === 'true' || flag === '1') return true;
+    if (flag === 'false' || flag === '0') return false;
+    return process.env.NODE_ENV === 'production';
 }
 
 export const WHATSAPP_BOT_EMAIL = 'whatsapp-bot@mecnobile.local';

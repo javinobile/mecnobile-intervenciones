@@ -25,6 +25,10 @@ export type AppointmentListItem = {
     status: 'PENDIENTE' | 'PROPUESTA_ENVIADA' | 'CONFIRMADO' | 'CANCELADO';
     canceledAt: Date | null;
     canceledBy: string | null;
+    /** Recordatorio de WhatsApp ya enviado (~24 h antes) */
+    reminderSentAt: Date | null;
+    /** El cliente confirmó asistencia desde el recordatorio */
+    attendanceConfirmedAt: Date | null;
     source: 'MANUAL' | 'WHATSAPP';
     whatsappWaId: string | null;
     proposedSlots: string[] | null;
@@ -155,6 +159,8 @@ export async function listAppointmentsInRange(
             proposedSlots: true,
             canceledAt: true,
             canceledBy: true,
+            reminderSentAt: true,
+            attendanceConfirmedAt: true,
             createdAt: true,
             createdBy: { select: { name: true } },
             interventionId: true,
@@ -178,6 +184,8 @@ export async function listAppointmentsInRange(
         proposedSlots: asProposedSlots(r.proposedSlots),
         canceledAt: r.canceledAt,
         canceledBy: r.canceledBy,
+        reminderSentAt: r.reminderSentAt,
+        attendanceConfirmedAt: r.attendanceConfirmedAt,
         createdByName: r.createdBy.name,
         createdAt: r.createdAt,
         interventionId: r.interventionId,
@@ -357,6 +365,8 @@ export async function proposeAppointmentAlternatives(
             data: {
                 status: 'PROPUESTA_ENVIADA',
                 proposedSlots,
+                reminderSentAt: null,
+                attendanceConfirmedAt: null,
             },
         });
 

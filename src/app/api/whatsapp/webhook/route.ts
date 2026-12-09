@@ -31,7 +31,15 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
 }
 
+type WaStatus = {
+    id?: string;
+    status?: string;
+    recipient_id?: string;
+    errors?: Array<{ code?: number; title?: string; message?: string }>;
+};
+
 type WaChangeValue = {
+    statuses?: WaStatus[];
     messages?: Array<{
         from: string;
         type?: string;
@@ -72,6 +80,18 @@ export async function POST(request: NextRequest) {
     if (payload.object === 'whatsapp_business_account') {
         for (const entry of payload.entry || []) {
             for (const change of entry.changes || []) {
+                // Meta acepta el envío con HTTP 200 y recién acá informa si no se entregó
+                // (p.ej. 131047: texto libre fuera de la ventana de 24 h).
+                for (const status of change.value?.statuses || []) {
+                    if (status.status === 'failed') {
+                        console.error('WhatsApp: mensaje no entregado', {
+                            to: status.recipient_id,
+                            messageId: status.id,
+                            errors: status.errors,
+                        });
+                    }
+                }
+
                 const messages = change.value?.messages || [];
                 for (const message of messages) {
                     const from = message.from;

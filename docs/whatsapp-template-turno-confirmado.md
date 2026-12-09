@@ -4,8 +4,15 @@
 
 Orden de envío del sistema:
 
-1. **Texto libre** generado por la app (dentro de la ventana de 24 h desde el último mensaje del cliente).
-2. Si eso falla (ventana cerrada), plantilla Utility `turno_confirmado`.
+1. **Texto libre** generado por la app, solo si la ventana de 24 h está abierta.
+2. Si la ventana está cerrada (o el texto falla), plantilla Utility `turno_confirmado`.
+
+> **Ventana de 24 h**: fuera de la ventana Meta igual responde HTTP 200 al texto libre y recién
+> después avisa por webhook que no lo entregó (status `failed`, error 131047). Por eso el sistema
+> decide **antes** de enviar: cada mensaje del cliente guarda `WhatsAppConversation.lastInboundAt`
+> y, si pasaron más de 23 h (margen de seguridad), va directo a la plantilla. Esto aplica a la
+> confirmación, las alternativas y los avisos de historial. Los fallos de entrega que informa Meta
+> quedan en el log del contenedor como `WhatsApp: mensaje no entregado`.
 
 Creación en Meta:
 
@@ -81,6 +88,56 @@ Si esa vía falla (ventana cerrada), el sistema usa la plantilla de arriba y, co
 recurso, texto numerado. En todos los casos el webhook confirma con el payload o con
 `1` / `2` / `3` y luego envía `turno_confirmado`.
 
+## Recordatorio: `turno_recordatorio`
+
+Un **único** recordatorio por turno, unas 24 h antes. Lo envía un proceso interno del servidor
+(`src/instrumentation.ts` → `src/lib/whatsapp/appointment-reminders.ts`) que revisa cada 10 minutos.
+
+Reglas:
+
+- Solo turnos `CONFIRMADO` sin OT abierta, que empiezan dentro de las próximas 24 h y en más de 2 h.
+- Solo si el turno se pidió con 24 h o más de anticipación (si es para mañana, la confirmación ya es reciente).
+- `Appointment.reminderSentAt` marca el envío: nunca se manda dos veces. Si el turno cambia de horario
+  (alternativas del taller), se limpia y corresponde un recordatorio nuevo para el horario nuevo.
+- Si Meta rechaza el envío (p.ej. plantilla no aprobada), se desmarca y se reintenta en la próxima pasada.
+- El calendario muestra *Recordatorio enviado* y, si el cliente responde, *Asistencia confirmada*.
+  Log del contenedor: `[recordatorio] …`.
+- Activo por defecto en producción; en desarrollo apagado salvo `WHATSAPP_REMINDERS_ENABLED=true`
+  (para no escribirle a clientes reales desde una copia local). `false` lo apaga también en producción.
+
+Casi siempre sale fuera de la ventana de 24 h, por eso hace falta la plantilla:
+
+1. Categoría **Utility**, nombre `turno_recordatorio`, idioma `Spanish (ARG)` / `es_AR`.
+2. Header (texto fijo): `Recordatorio de turno en Nóbile`. Footer (texto fijo) opcional.
+3. Body:
+
+```text
+Hola {{1}}, te recordamos tu turno en Nóbile.
+Fecha: *{{2}}*
+Hora: *{{3}}*
+Si no podés asistir, respondé cancelar o avisanos por este medio.
+```
+
+4. Buttons → Respuesta rápida → **Personalizado** (exactamente 3, en este orden, texto **sin variables**):
+   - `Confirmo asistencia`
+   - `Cambiar horario`
+   - `Cancelar turno`
+5. Ejemplos: `{{1}}` `Juan Pérez` · `{{2}}` `martes 15 de diciembre de 2026` · `{{3}}` `09:00`.
+
+El sistema pone en cada botón el payload `remind:ok:<id>` / `remind:move:<id>` / `remind:cancel:<id>`.
+Si el cliente escribió hace menos de 23 h, se manda como mensaje interactivo con los mismos botones.
+
+### Respuestas al recordatorio
+
+| Botón | Efecto |
+|-------|--------|
+| *Confirmo asistencia* | Marca `attendanceConfirmedAt` (etiqueta *Asistencia confirmada* en el calendario) y agradece. |
+| *Cambiar horario* | El bot ofrece días y horarios libres (mismo flujo que al sacar turno; el turno no se bloquea a sí mismo). Al confirmar, el turno **se mueve y sigue CONFIRMADO**, se agrega a la avería la nota `[Reprogramado por el cliente por WhatsApp, antes: …]` y se marca la asistencia. Si el nuevo horario está a más de 24 h, recibe su propio recordatorio. `cancelar`/`menu` a mitad del cambio deja el turno como estaba. |
+| *Cancelar turno* | Pide confirmación y lo deja `CANCELADO` (igual que `cancelar`). |
+
+Solo funcionan para turnos `CONFIRMADO`, futuros y sin OT abierta del mismo teléfono. **Reprogramar un turno
+confirmado solo se puede desde el recordatorio**: en cualquier otro momento el cliente usa *Hablar con el taller*.
+
 ## Envío a revisión y configuración
 
 1. Agregar valores de ejemplo a cada variable en Meta.
@@ -91,6 +148,7 @@ recurso, texto numerado. En todos los casos el webhook confirma con el payload o
 ```env
 WHATSAPP_TEMPLATE_TURNO_CONFIRMADO=turno_confirmado
 WHATSAPP_TEMPLATE_TURNO_ALTERNATIVAS=turno_alternativas
+WHATSAPP_TEMPLATE_TURNO_RECORDATORIO=turno_recordatorio
 WHATSAPP_TEMPLATE_HISTORIAL_APROBADO=historial_aprobado
 WHATSAPP_TEMPLATE_HISTORIAL_RECHAZADO=historial_rechazado
 WHATSAPP_TEMPLATE_LANGUAGE=es_AR

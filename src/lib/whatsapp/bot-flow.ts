@@ -17,6 +17,9 @@ import {
 import { WHATSAPP_BOT_EMAIL, getWorkshopContactPhone } from './config';
 import {
     notifyAppointmentConfirmed,
+    parseReminderButton,
+    recordInboundMessage,
+    REMINDER_BUTTON_PREFIX,
     sendChoice,
     sendTextMessage,
     SLOT_BUTTON_PREFIX,
@@ -319,6 +322,22 @@ async function setConv(waId: string, data: Prisma.WhatsAppConversationUncheckedU
         create: { ...(data as Prisma.WhatsAppConversationUncheckedCreateInput), waId },
         update: { unknownCount: 0, ...data },
     });
+}
+
+/**
+ * Reprogramación de un turno CONFIRMADO desde el recordatorio: el flujo de día/hora
+ * es el mismo que al sacar turno, con `draftExtra = "reschedule:<id>"`.
+ */
+const RESCHEDULE_PREFIX = 'reschedule:';
+
+function rescheduleTargetId(conv: { draftExtra: string | null }): string | undefined {
+    return conv.draftExtra?.startsWith(RESCHEDULE_PREFIX)
+        ? conv.draftExtra.slice(RESCHEDULE_PREFIX.length)
+        : undefined;
+}
+
+async function rescheduleTargetFor(waId: string): Promise<string | undefined> {
+    return rescheduleTargetId(await getOrCreateConversation(waId));
 }
 
 function asProposedSlots(value: unknown): string[] {
@@ -868,9 +887,12 @@ function dayTitle(day: Date, now: Date) {
     return `${weekday.charAt(0).toUpperCase()}${weekday.slice(1)} ${short}`;
 }
 
-async function dayOptions(now: Date): Promise<{ options: ChoiceOption[]; empty: boolean }> {
+async function dayOptions(
+    now: Date,
+    excludeId?: string
+): Promise<{ options: ChoiceOption[]; empty: boolean }> {
     const schedule = await getWorkshopSchedule();
-    const days = await listAvailableDays(schedule, now, { maxDays: 7 });
+    const days = await listAvailableDays(schedule, now, { maxDays: 7, excludeId });
     return {
         empty: days.length === 0,
         options: days.map(({ day, slots }) => ({
@@ -883,7 +905,7 @@ async function dayOptions(now: Date): Promise<{ options: ChoiceOption[]; empty: 
 
 async function askDay(waId: string, prefix?: string) {
     const now = new Date();
-    const { options, empty } = await dayOptions(now);
+    const { options, empty } = await dayOptions(now, await rescheduleTargetFor(waId));
     if (empty) {
         await clearDrafts(waId);
         await sendContact(
@@ -904,9 +926,9 @@ async function askDay(waId: string, prefix?: string) {
 
 type TimeOptionsResult = { options: ChoiceOption[]; slots: Date[] };
 
-async function timeOptions(day: Date, near?: Date): Promise<TimeOptionsResult> {
+async function timeOptions(day: Date, near?: Date, excludeId?: string): Promise<TimeOptionsResult> {
     const schedule = await getWorkshopSchedule();
-    let slots = await listFreeSlotsForDay(day, schedule);
+    let slots = await listFreeSlotsForDay(day, schedule, new Date(), excludeId);
     if (near) {
         const target = near.getTime();
         slots = [...slots]
@@ -924,7 +946,7 @@ async function timeOptions(day: Date, near?: Date): Promise<TimeOptionsResult> {
 }
 
 async function askTime(waId: string, day: Date, opts: { prefix?: string; near?: Date } = {}) {
-    const { options, slots } = await timeOptions(day, opts.near);
+    const { options, slots } = await timeOptions(day, opts.near, await rescheduleTargetFor(waId));
     if (!slots.length) {
         await askDay(waId, `${dayLabelShort(day)} ya no tiene horarios libres.`);
         return;
@@ -960,7 +982,7 @@ async function applyDay(
         await askDay(waId, `Los *${pluralWeekday(day)}* el taller no atiende. ${describeSchedule(schedule)}`);
         return;
     }
-    const free = await listFreeSlotsForDay(day, schedule, now);
+    const free = await listFreeSlotsForDay(day, schedule, now, await rescheduleTargetFor(waId));
     if (!free.length) {
         await askDay(waId, 'Ese día no tiene horarios libres.');
         return;
@@ -996,7 +1018,7 @@ async function applyTime(waId: string, day: Date, hour: number, minute: number) 
         await askTime(waId, day, { prefix: 'Ese horario ya pasó.' });
         return;
     }
-    if (!(await isSlotFree(startsAt))) {
+    if (!(await isSlotFree(startsAt, await rescheduleTargetFor(waId)))) {
         await askTime(waId, day, {
             prefix: `A las *${hhmm(startsAt)}* ya tenemos otro turno.`,
             near: startsAt,
@@ -1016,7 +1038,7 @@ async function handleAwaitSlotDay(waId: string, conv: Conversation, input: StepI
         }
     }
 
-    const { options } = await dayOptions(now);
+    const { options } = await dayOptions(now, rescheduleTargetId(conv));
     const pickedId = pickByNumber(input.text, options);
     if (pickedId) {
         const day = parseDayId(pickedId);
@@ -1058,7 +1080,7 @@ async function handleAwaitSlotTime(waId: string, conv: Conversation, input: Step
         }
     }
 
-    const { options } = await timeOptions(day);
+    const { options } = await timeOptions(day, undefined, rescheduleTargetId(conv));
     const pickedId = pickByNumber(input.text, options);
     if (pickedId === 'day:change') {
         await askDay(waId, 'Sin problema, elegí otro día.');
@@ -1107,6 +1129,26 @@ async function handleAwaitSlotTime(waId: string, conv: Conversation, input: Step
 async function askConfirm(waId: string, startsAt?: Date) {
     if (startsAt) await setConv(waId, { step: 'AWAIT_CONFIRM', draftStartsAt: startsAt });
     const conv = await getOrCreateConversation(waId);
+
+    const rescheduleId = rescheduleTargetId(conv);
+    if (rescheduleId) {
+        const ap = await findReschedulableAppointment(waId, rescheduleId);
+        if (!ap || !conv.draftStartsAt) {
+            await clearDrafts(waId);
+            await sendContact(waId, 'Ese turno ya no se puede cambiar por acá.');
+            return;
+        }
+        await sendChoice(
+            waId,
+            `¿Pasamos tu turno del *${formatDateTimeEsAr(ap.startsAt).full}* ` +
+                `al *${formatDateTimeEsAr(conv.draftStartsAt).full}*?`,
+            [
+                { id: 'confirm:yes', title: 'Confirmar cambio' },
+                { id: 'confirm:change', title: 'Otro horario' },
+            ]
+        );
+        return;
+    }
     if (!conv.draftIssue || !conv.draftPlate || !conv.draftStartsAt || !conv.draftName) {
         await clearDrafts(waId);
         await sendMenu(waId, { prefix: 'Se perdieron algunos datos del pedido, empecemos de nuevo.' });
@@ -1140,10 +1182,21 @@ async function handleAwaitConfirm(waId: string, conv: Conversation, input: StepI
         return;
     }
     if (choice === 'confirm:yes') {
+        const rescheduleId = rescheduleTargetId(conv);
+        if (rescheduleId) {
+            await moveAppointmentFromDraft(waId, conv, rescheduleId);
+            return;
+        }
         await createPendingFromDraft(waId, conv);
         return;
     }
-    await stepMiss(waId, conv, 'Tocá *Confirmar* para dejar el pedido o *Cambiar horario*.');
+    await stepMiss(
+        waId,
+        conv,
+        rescheduleTargetId(conv)
+            ? 'Tocá *Confirmar cambio* o *Otro horario*.'
+            : 'Tocá *Confirmar* para dejar el pedido o *Cambiar horario*.'
+    );
 }
 
 async function createPendingFromDraft(waId: string, conv: Conversation) {
@@ -1190,6 +1243,107 @@ async function createPendingFromDraft(waId: string, conv: Conversation) {
         waId,
         `Listo ${conv.draftName.split(' ')[0]}, anoté tu pedido para el *${full}* (${conv.draftPlate}). ` +
             `Queda *pendiente de confirmación* del taller y te avisamos por acá.`
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Recordatorio del turno (botones remind:ok|move|cancel:<id>)
+// ---------------------------------------------------------------------------
+
+/** Turno CONFIRMADO de este teléfono, futuro y sin OT: el único que se reprograma por el bot. */
+async function findReschedulableAppointment(waId: string, id: string) {
+    const ap = (await findClientAppointments(waId)).find((a) => a.id === id);
+    if (!ap || ap.status !== 'CONFIRMADO' || ap.startsAt.getTime() <= Date.now()) return null;
+    return ap;
+}
+
+async function handleReminderAction(waId: string, buttonId: string) {
+    const parsed = parseReminderButton(buttonId);
+    const ap = parsed ? await findReschedulableAppointment(waId, parsed.appointmentId) : null;
+    if (!parsed || !ap) {
+        await clearDrafts(waId);
+        await sendContact(waId, 'Ese turno ya no está activo o ya pasó.');
+        return;
+    }
+    const { full } = formatDateTimeEsAr(ap.startsAt);
+
+    switch (parsed.action) {
+        case 'ok': {
+            await prisma.appointment.update({
+                where: { id: ap.id },
+                data: { attendanceConfirmedAt: new Date() },
+            });
+            refreshCalendar();
+            await clearDrafts(waId);
+            await sendTextMessage(
+                waId,
+                `¡Gracias ${ap.clientName.split(' ')[0]}! Te esperamos el *${full}*.`
+            );
+            return;
+        }
+        case 'cancel':
+            await clearDrafts(waId);
+            await askCancelConfirm(waId, ap);
+            return;
+        case 'move':
+            await clearDrafts(waId);
+            await setConv(waId, { draftExtra: `${RESCHEDULE_PREFIX}${ap.id}` });
+            await askDay(waId, `Tu turno es el *${full}*. Elegí el nuevo horario.`);
+            return;
+    }
+}
+
+/** Mueve el turno CONFIRMADO al horario elegido. Sigue CONFIRMADO; queda nota para el taller. */
+async function moveAppointmentFromDraft(waId: string, conv: Conversation, appointmentId: string) {
+    const newStart = conv.draftStartsAt;
+    const ap = await findReschedulableAppointment(waId, appointmentId);
+    if (!ap || !newStart) {
+        await clearDrafts(waId);
+        await sendContact(waId, 'Ese turno ya no se puede cambiar por acá.');
+        return;
+    }
+
+    // Otro cliente pudo tomar el horario mientras este confirmaba.
+    if (!(await isSlotFree(newStart, ap.id))) {
+        await askTime(waId, startOfDay(newStart), {
+            prefix: 'Ese horario se acaba de ocupar. Elegí otro.',
+            near: newStart,
+        });
+        return;
+    }
+
+    const current = await prisma.appointment.findUnique({
+        where: { id: ap.id },
+        select: { startsAt: true, endsAt: true, notes: true, reminderSentAt: true },
+    });
+    if (!current) {
+        await clearDrafts(waId);
+        await sendContact(waId, 'Ese turno ya no está activo.');
+        return;
+    }
+
+    const shift = newStart.getTime() - current.startsAt.getTime();
+    const before = formatSlotButtonLabel(current.startsAt);
+    const note = `[Reprogramado por el cliente por WhatsApp, antes: ${before}]`;
+    // Si el nuevo horario está a más de 24 h, le corresponde su propio recordatorio.
+    const farAway = newStart.getTime() - Date.now() > 24 * 60 * 60 * 1000;
+
+    await prisma.appointment.update({
+        where: { id: ap.id },
+        data: {
+            startsAt: newStart,
+            endsAt: current.endsAt ? new Date(current.endsAt.getTime() + shift) : null,
+            notes: current.notes ? `${current.notes}\n${note}` : note,
+            attendanceConfirmedAt: new Date(),
+            reminderSentAt: farAway ? null : current.reminderSentAt,
+        },
+    });
+    refreshCalendar();
+    await clearDrafts(waId);
+
+    await sendTextMessage(
+        waId,
+        `Listo, pasé tu turno al *${formatDateTimeEsAr(newStart).full}*. Te esperamos en el taller.`
     );
 }
 
@@ -1590,6 +1744,8 @@ async function handleProposalChoice(waId: string, text: string, buttonId?: strin
             startsAt,
             status: 'CONFIRMADO',
             proposedSlots: Prisma.DbNull,
+            // Nuevo horario: corresponde un recordatorio nuevo.
+            reminderSentAt: null,
             whatsappWaId: pending.whatsappWaId || waId,
             clientPhone: pending.clientPhone || normalizeWaId(waId) || waId,
         },
@@ -1793,8 +1949,13 @@ async function handleText(waId: string, conv: Conversation, text: string) {
     if (conv.step !== 'IDLE') {
         // "cancelar" en medio de un pedido = abandonar el pedido (no cancelar un turno).
         if (!conv.step.startsWith('AWAIT_CANCEL') && CANCEL_WORDS.has(keyword)) {
+            const wasReschedule = Boolean(rescheduleTargetId(conv));
             await clearDrafts(waId);
-            await sendMenu(waId, { prefix: 'Listo, dejé el pedido sin guardar.' });
+            await sendMenu(waId, {
+                prefix: wasReschedule
+                    ? 'Listo, tu turno sigue como estaba.'
+                    : 'Listo, dejé el pedido sin guardar.',
+            });
             return;
         }
 
@@ -1838,6 +1999,9 @@ async function handleText(waId: string, conv: Conversation, text: string) {
  *   Estado:   [AWAIT_STATUS_PLATE]
  *   Historial:[AWAIT_HISTORY_PLATE] → AWAIT_HISTORY_EMAIL_CHOICE | AWAIT_HISTORY_EMAIL
  *   Cancelar: [AWAIT_CANCEL_CHOICE] → AWAIT_CANCEL_CONFIRM → CANCELADO
+ *   Recordatorio (botones remind:*): confirmar asistencia | cancelar | reprogramar
+ *             (AWAIT_SLOT_DAY → AWAIT_SLOT_TIME → AWAIT_CONFIRM con draftExtra "reschedule:<id>";
+ *             mueve el turno CONFIRMADO, solo desde el recordatorio)
  *
  * Reglas:
  * - El Appointment solo se crea al confirmar; los drafts son descartables.
@@ -1847,6 +2011,11 @@ async function handleText(waId: string, conv: Conversation, text: string) {
  */
 export async function handleIncomingWhatsAppMessage(msg: IncomingMessage): Promise<void> {
     const waId = normalizeWaId(msg.from) || msg.from;
+
+    // Cualquier mensaje del cliente (incluso audio/imagen) abre la ventana de 24 h de Meta.
+    await recordInboundMessage(waId).catch((err) => {
+        console.error('No se pudo registrar el mensaje entrante de WhatsApp:', err);
+    });
 
     if (msg.unsupported) {
         await sendMenu(waId, {
@@ -1863,6 +2032,12 @@ export async function handleIncomingWhatsAppMessage(msg: IncomingMessage): Promi
     if (buttonId?.startsWith(SLOT_BUTTON_PREFIX)) {
         if (await handleProposalChoice(waId, text, buttonId)) return;
         await sendStaleOption(waId);
+        return;
+    }
+
+    // Botones del recordatorio (plantilla o interactivos): valen aunque haya otro paso en curso.
+    if (buttonId?.startsWith(REMINDER_BUTTON_PREFIX)) {
+        await handleReminderAction(waId, buttonId);
         return;
     }
 

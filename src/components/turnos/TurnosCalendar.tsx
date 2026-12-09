@@ -408,6 +408,7 @@ export default function TurnosCalendar() {
                                 {lastSync
                                     ? `Actualizado ${lastSync.toLocaleTimeString('es-AR', {
                                           hour: '2-digit',
+                                          hourCycle: 'h23',
                                           minute: '2-digit',
                                           second: '2-digit',
                                       })}`
@@ -500,6 +501,7 @@ export default function TurnosCalendar() {
                             const start = new Date(ap.startsAt);
                             const time = start.toLocaleTimeString('es-AR', {
                                 hour: '2-digit',
+                                hourCycle: 'h23',
                                 minute: '2-digit',
                             });
                             const canAct = ap.status === 'PENDIENTE' || ap.status === 'PROPUESTA_ENVIADA';
@@ -531,6 +533,32 @@ export default function TurnosCalendar() {
                                                         {ap.carLinked ? ' · en sistema' : ' · dominio nuevo'}
                                                     </span>
                                                 )}
+                                                {ap.attendanceConfirmedAt && ap.status === 'CONFIRMADO' && (
+                                                    <span
+                                                        title="El cliente confirmó desde el recordatorio de WhatsApp"
+                                                        className="text-[10px] px-1.5 py-0.5 rounded font-medium bg-emerald-100 text-emerald-800"
+                                                    >
+                                                        Asistencia confirmada
+                                                    </span>
+                                                )}
+                                                {ap.reminderSentAt &&
+                                                    !ap.attendanceConfirmedAt &&
+                                                    ap.status === 'CONFIRMADO' && (
+                                                    <span
+                                                        title={`Recordatorio enviado por WhatsApp el ${new Date(
+                                                            ap.reminderSentAt
+                                                        ).toLocaleString('es-AR', {
+                                                            day: 'numeric',
+                                                            month: 'numeric',
+                                                            hour: '2-digit',
+                                                            hourCycle: 'h23',
+                                                            minute: '2-digit',
+                                                        })}`}
+                                                        className="text-[10px] px-1.5 py-0.5 rounded font-medium bg-violet-100 text-violet-800"
+                                                    >
+                                                        Recordatorio enviado
+                                                    </span>
+                                                )}
                                             </div>
                                             <p className="text-xs text-gray-600">
                                                 Llegada {time}
@@ -549,6 +577,7 @@ export default function TurnosCalendar() {
                                                               day: 'numeric',
                                                               month: 'numeric',
                                                               hour: '2-digit',
+                                                              hourCycle: 'h23',
                                                               minute: '2-digit',
                                                           })}`
                                                         : ''}

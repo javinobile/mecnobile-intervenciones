@@ -191,14 +191,18 @@ export function candidateSlotsForDay(day: Date, schedule: WorkshopSchedule): Dat
     return slots;
 }
 
-/** Turnos activos (no cancelados) que ocupan horario entre dos fechas. */
-export async function getBusyBlocks(from: Date, to: Date): Promise<BusyBlock[]> {
+/**
+ * Turnos activos (no cancelados) que ocupan horario entre dos fechas.
+ * `excludeId`: turno que se está reprogramando (no se bloquea a sí mismo).
+ */
+export async function getBusyBlocks(from: Date, to: Date, excludeId?: string): Promise<BusyBlock[]> {
     // Se amplía el rango por el largo del bloque para captar turnos que arrancan antes y se superponen.
     const lookback = new Date(from.getTime() - APPOINTMENT_BLOCK_MINUTES * MINUTE_MS);
     const rows = await prisma.appointment.findMany({
         where: {
             status: { in: ['PENDIENTE', 'PROPUESTA_ENVIADA', 'CONFIRMADO'] },
             startsAt: { gte: lookback, lte: to },
+            ...(excludeId ? { id: { not: excludeId } } : {}),
         },
         select: { startsAt: true, endsAt: true },
     });
@@ -217,13 +221,14 @@ function startOfDayLocal(day: Date): Date {
 export async function listFreeSlotsForDay(
     day: Date,
     schedule: WorkshopSchedule,
-    now: Date = new Date()
+    now: Date = new Date(),
+    excludeId?: string
 ): Promise<Date[]> {
     const candidates = candidateSlotsForDay(day, schedule).filter(
         (slot) => slot.getTime() > now.getTime()
     );
     if (!candidates.length) return [];
-    const busy = await getBusyBlocks(startOfDayLocal(day), endOfDay(day));
+    const busy = await getBusyBlocks(startOfDayLocal(day), endOfDay(day), excludeId);
     return candidates.filter((slot) => !slotConflicts(slot, busy));
 }
 
@@ -231,13 +236,13 @@ export async function listFreeSlotsForDay(
 export async function listAvailableDays(
     schedule: WorkshopSchedule,
     now: Date = new Date(),
-    opts: { maxDays?: number; horizonDays?: number } = {}
+    opts: { maxDays?: number; horizonDays?: number; excludeId?: string } = {}
 ): Promise<Array<{ day: Date; slots: Date[] }>> {
     const maxDays = opts.maxDays ?? 7;
     const horizonDays = opts.horizonDays ?? 21;
     const first = startOfDayLocal(now);
     const last = endOfDay(new Date(first.getFullYear(), first.getMonth(), first.getDate() + horizonDays));
-    const busy = await getBusyBlocks(first, last);
+    const busy = await getBusyBlocks(first, last, opts.excludeId);
 
     const result: Array<{ day: Date; slots: Date[] }> = [];
     for (let i = 0; i <= horizonDays && result.length < maxDays; i++) {
@@ -251,9 +256,9 @@ export async function listAvailableDays(
 }
 
 /** ¿El horario sigue libre? Se usa justo antes de crear el turno. */
-export async function isSlotFree(startsAt: Date): Promise<boolean> {
+export async function isSlotFree(startsAt: Date, excludeId?: string): Promise<boolean> {
     const from = new Date(startsAt.getTime() - APPOINTMENT_BLOCK_MINUTES * MINUTE_MS);
     const to = new Date(startsAt.getTime() + APPOINTMENT_BLOCK_MINUTES * MINUTE_MS);
-    const busy = await getBusyBlocks(from, to);
+    const busy = await getBusyBlocks(from, to, excludeId);
     return !slotConflicts(startsAt, busy);
 }

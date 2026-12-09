@@ -246,7 +246,7 @@ export const CarHistorialPdf = ({ data }: { data: CarHistoryPdfData }) => (
                 <Text style={styles.title}>HISTORIAL DEL VEHÍCULO</Text>
                 <Text style={styles.headerMeta}>
                     Emitido por Nóbile · {data.emittedAt.toLocaleDateString('es-AR')}{' '}
-                    {data.emittedAt.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' })}
+                    {data.emittedAt.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}
                 </Text>
             </View>
 

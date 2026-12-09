@@ -180,6 +180,7 @@ export default function InterventionEditForm({
             month: 'short',
             year: 'numeric',
             hour: '2-digit',
+            hourCycle: 'h23',
             minute: '2-digit',
         });
     };
